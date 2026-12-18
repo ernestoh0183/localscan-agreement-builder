@@ -19,7 +19,7 @@ MOTORES=$PWD/../motores/ node harness.js ../../index.html /tmp/ocrlab/cases.json
 python3 -I score.py /tmp/ocrlab/out.json            # accuracy per field and variant; failures in /tmp/ocrlab/fails.txt
 ```
 
-`OCRDUMP=1` saves each pass's OCR text for debugging. Reference output: `resultado-referencia.txt` (275/285 = 96.5%).
+`OCRDUMP=1` saves each pass's OCR text for debugging. Reference output: `resultado-referencia.txt` (v7 baseline: 275/285 = 96.5%). With full-page PaddleOCR fusion (v10–v14), accuracy reached 276/285 = 96.8% (`id.name` 48/48); see section 7 of [DOCUMENTATION.md](../../DOCUMENTATION.md).
 
 | File | What it does |
 |---|---|
@@ -38,7 +38,7 @@ Mide la precisión de la app real campo por campo. Ver la sección 7 de [DOCUMEN
 
 **Requisitos:** Python 3 con Pillow y las fuentes DejaVu y FreeFont; Node.js 18+ con Playwright global; la carpeta `extras/motores/`.
 
-**Uso:** los mismos comandos de arriba. `OCRDUMP=1` guarda el texto OCR de cada pase. Salida de referencia: `resultado-referencia.txt` (275/285 = 96,5 %).
+**Uso:** los mismos comandos de arriba. `OCRDUMP=1` guarda el texto OCR de cada pase. Salida de referencia: `resultado-referencia.txt` (línea base v7: 275/285 = 96,5 %). Con la fusión de PaddleOCR de página completa (v10–v14), la precisión subió a 276/285 = 96,8 % (`id.name` 48/48); ver sección 7 de [DOCUMENTATION.md](../../DOCUMENTATION.md).
 
 | Archivo | Qué hace |
 |---|---|

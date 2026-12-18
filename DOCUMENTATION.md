@@ -23,6 +23,7 @@ Toda la app es un solo archivo, `index.html`. Este documento explica cómo funci
 - [9. Payment schedule module](#9-payment-schedule-module)
 - [10. Deployment and operations](#10-deployment-and-operations)
 - [11. Lessons learned](#11-lessons-learned)
+- [12. Glossary of key terms](#12-glossary-of-key-terms)
 
 ## 1. Problem and solution
 
@@ -33,7 +34,7 @@ A small business that sells on installment plans has to fill in a two-page form 
 
 1. **The customer's ID document**: driver's licenses from several US states (with and without a PDF417 barcode), passports from several countries (TD3 MRZ), work permits (TD1 MRZ) and consular IDs.
 2. **A debit or credit card**: front and back, from any bank or credit union, with printed, embossed or engraved digits on metal cards.
-3. **The customer's profile in the business CRM**: screenshots (two different views: summary card and edit form) with name, phones, email, address and monthly payment.
+3. **The customer's profile in the business CRM**: screenshots (two different views: summary card and edit form) with name, phones, email, address and monthly amount.
 
 ### How documents arrive (the real problem)
 
@@ -64,7 +65,7 @@ A small business that sells on installment plans has to fill in a two-page form 
 ### Chosen approach
 
 1. **A single HTML page, no build.** It can be opened from a minimal local server or uploaded to any static host. No npm dependencies in production.
-2. **Local multi-engine OCR.** No open-source engine is always right; two engines with different architectures (Tesseract's LSTM and PaddleOCR's DB detector + CTC recognizer) fail in different places, so combining them is more robust than either alone.
+2. **Local multi-engine OCR.** No open-source engine is always right; two engines with different architectures (Tesseract's LSTM and PaddleOCR's DB detector + SVTR/CTC recognizer) fail in different places, so combining them is more robust than either alone.
 3. **Domain knowledge as the arbiter.** Luhn, per-network lengths, MRZ check digits, US phone formats, ZIP codes, a lexicon of common names and character confusion maps decide between conflicting readings.
 4. **Human in the loop.** The "Apply" button stays disabled until the user confirms every field. The app shows ⚠ when a value was inferred rather than read.
 5. **Measure before changing.** A reproducible synthetic benchmark and a private matrix of real documents at many sizes. No change is accepted if the score drops.
@@ -119,7 +120,7 @@ flowchart LR
 
 ### One file
 
-The whole app is **`index.html`** (~390 KB): styles, markup, pure logic, UI layer and language layer, with PaddleOCR's Latin character map embedded so it never needs `fetch`. Nothing else is required to run it: the OCR engines are loaded on demand, at pinned versions, from a CDN.
+The whole app is **`index.html`** (~415 KB): styles, markup, pure logic, UI layer and language layer, with PaddleOCR's Latin character map embedded so it never needs `fetch`. Nothing else is required to run it: the OCR engines are loaded on demand, at pinned versions, from a CDN.
 
 Everything else lives in `extras/` and is optional: local copies of the engines (`extras/motores/`, ~46 MB) for **offline** reading, a dependency-free local server, the unit tests and the OCR benchmark; see [section 10](#10-deployment-and-operations).
 
@@ -145,6 +146,18 @@ An `els` object with references to every element (a "DOM integrity" test checks 
 #### 3. Language layer (i18n)
 
 A third `<script>` at the end makes the UI bilingual without touching the logic: strings are written in Spanish and, in English mode, a dictionary of exact strings plus a phrase list translates text nodes and the `placeholder`, `title` and `aria-label` attributes. A `MutationObserver` also translates messages the app produces while working (OCR progress, warnings, summaries). The language comes from `?lang=en|es` or the browser, and the EN / ES button switches it live. The preference is not saved (zero-persistence rule). Customer data is never run through risky short-word replacements.
+
+### How to navigate the code
+
+Because the entire application lives inside `index.html`, read it in this order:
+
+1. `<style>` — layout (sidebar + two US Letter sheets), scanner modal and `@media print` rules.
+2. Markup (`<body>`) — 3-step sidebar, `<form>` with the 2 printable sheets, `#scannerModal` and scratch canvases.
+3. **Script 1 (pure logic)** — self-contained module with no DOM access; every exported function can be exercised directly from Node via `extras/qa-tests.js`.
+4. **Script 2 (UI layer)** — DOM element map (`els`), app state, PDF/image preprocessing, dual-engine orchestration and event wiring.
+5. **Script 3 (i18n layer)** — dictionary-based EN/ES translation layer.
+
+After any change, run `node --test extras/qa-tests.js` to confirm all 60 tests pass (including static privacy and DOM-integrity checks).
 
 ### Capture flow
 
@@ -343,7 +356,15 @@ Total ≈ 46 MB, downloaded on first use (or served from `extras/motores/`). Tes
 ### Loading with fallback
 
 ```js
-const MOTORES = { tesseract: "7.0.0", ort: "1.31.1", ocrModels: "1.4.2", pdfjs: "6.5.438", zxing: "3.1.9" };
+const MOTORES = {
+  tesseract: "7.0.0",
+  tesseractCore: "7.0.0",
+  tesseractEng: "1.0.0",
+  onnxruntime: "1.31.1",
+  ocrModels: "1.4.2",
+  pdfjs: "6.5.438",
+  zxing: "3.1.9"
+};
 // MOTORES_SRC[name] = { local: "motores/…", cdn: "https://cdn.jsdelivr.net/npm/…@<exact version>/…" }
 async function conMotor(name, attempt) {
   for (const origin of originOrder()) {              // local first; on file:// only the CDN
@@ -502,6 +523,15 @@ Each digit group is re-read in isolation with 6 binarizations (Tesseract, PSM 7,
 
 `auditClientWithPaddle`: PaddleOCR re-reads each phone (`(XXX)` + `XXX-XXXX` pair) and replaces it when the reading is confident (mean ≥ 0.9; digits ≥ 0.6) and in the majority. It fixed real confusions such as 1↔7 and 9↔3.
 
+### Worked example: multi-engine fusion & Luhn recovery
+
+Using a **synthetic** Luhn-valid Visa test PAN (`4347 6900 0000 0002`):
+
+1. **Conflicting reads:** Tesseract reads `4347 6900 0000 0008` (one misread digit; fails Luhn). PaddleOCR reads `4347 6900 0000 000?` with low confidence (`0.42`) on digit #16.
+2. **Positional voting:** Digits #1–#15 reach 100% agreement across passes and are **locked**; position #16 is isolated as the single weak/disputed position.
+3. **Domain validation:** Because there is **exactly one** disputed position, the solver tests `0`–`9` at digit #16 against Luhn + Visa prefix (`4`) + valid length (`16`). Only `2` passes.
+4. **Honest output:** The modal populates `4347 6900 0000 0002` **and** attaches a visible `⚠` warning (`luhnSolvedPos`) so the user must explicitly confirm it against the physical card.
+
 ### General principle
 
 > An **inferred** value is never presented as **read**. Every inference (Luhn, lexicon, alignment) leaves a visible warning, and the human checklist has the final word.
@@ -616,22 +646,23 @@ The business part of the app: turning a financed amount into a printable install
 
 | Function | What it does |
 |---|---|
-| `buildPaymentPlan(opts)` | Builds `{date, amount, isAdvance, holdSkip}` rows from amount, frequency, number of payments, early payment and date to avoid. |
+| `buildPaymentPlan(opts)` | Builds `{ dateISO, amountCents, isAdvance, holdSkip, skippedPeriods }` rows from amount, frequency, number of payments, early payment and date to avoid. |
 | `splitEvenInstallments` | Splits in integer cents; the last installment takes the remainder. |
 | `summarizePlanRows` | Total, end date, days past the 2-month limit. |
 | `suggestPlanCount` | 7 payments, or as many as fit in 2 months with a minimum installment. |
 | `generateSchedule` | Advanced generator: weekly, 14-day biweekly, 1st/15th or 15th/30th, down payment + remainder. |
 | `addMonthsISO`, `daysBetweenISO`, `weekBoundsISO` | Local dates without `new Date('YYYY-MM-DD')` (parsed as UTC, shifting a day). |
-| `buildExcelTsvRow` | TSV row to paste into the tracking sheet: date, customer, bank, card, expiry, amount and "date amount" per installment. |
+| `buildExcelTsvRow` | TSV row to paste into the tracking sheet: date, customer, bank, card, expiry, CVV, amount and "date amount" per installment. |
 
 ### Example (fictional data)
 
-```
-Amount 1,400.00 · every 2 weeks · 7 payments · from 01/09/2027
-01/09  200.00
-01/23  200.00
-02/06  200.00   ← week of another commitment: skipped and shifted
-02/20  200.00
+```text
+Amount $1,400.00 · every 2 weeks · 7 payments · start 01/09/2027 · other commitment on 02/05/2027 (week Mon 02/01–Sun 02/07)
+#1  01/09/2027   $200.00
+#2  01/23/2027   $200.00
+    (02/06/2027 skipped — falls in commitment week 02/01–02/07)
+#3  02/20/2027   $200.00  ← shifted +1 period (holdSkip: true)
+#4  03/06/2027   $200.00
 ...
 ```
 
@@ -679,6 +710,9 @@ On Apache, `motores/` needs this `.htaccess` (already included):
   # The Tesseract language file is already compressed: serve it as is
   RemoveEncoding .gz
   AddType application/octet-stream .gz
+</IfModule>
+<IfModule mod_headers.c>
+  Header set Cache-Control "public, max-age=86400"
 </IfModule>
 ```
 
@@ -732,6 +766,20 @@ The UI shows the app version. If something breaks right after an update, compare
 - Explore a recognition model fine-tuned for card digits (PaddleOCR supports fine-tuning) instead of only heuristics.
 - Evaluate WebGPU once support is universal, to cut the time for a two-sided card (~18 s).
 
+## 12. Glossary of key terms
+
+| Term | Meaning in this project |
+|---|---|
+| **AAMVA / PDF417** | North American driver's license standard encoded in the 2D barcode on the back of many US IDs (`DCS`, `DAC`, `DAK` fields). |
+| **MRZ & ICAO 9303** | Machine-Readable Zone on passports (TD3) and permits/IDs (TD1), validated with weighted mod-10 check digits (weights `7-3-1`). |
+| **Luhn check (mod-10)** | Checksum formula used by payment card numbers. Used here as a **filter** (not proof), since two offsetting OCR errors can still pass. |
+| **DBNet (Differentiable Binarization)** | PaddleOCR's text-detection network that finds text bounding boxes on cluttered or colored backgrounds. |
+| **CTC decoding** | Connectionist Temporal Classification decoding used by PaddleOCR's recognizer, providing a probability distribution per character. |
+| **PSM (Page Segmentation Mode)** | Tesseract setting describing layout (e.g. `6` = block, `7` = single line, `11` = sparse text). |
+| **Otsu & Bradley thresholding** | Binarization algorithms: Otsu picks one global threshold (good for clean crops); Bradley adapts locally per window (good for glare/shadows). |
+| **Levenshtein medoid** | When candidate strings differ in length, the string with the smallest weighted edit distance to all other readings. |
+| **`/DCTDecode` & `/Rotate`** | PDF dictionary markers indicating an embedded JPEG image stream and its page rotation angle (`0`/`90`/`180`/`270`). |
+
 ---
 
 # Español
@@ -747,6 +795,7 @@ The UI shows the app version. If something breaks right after an update, compare
 - [9. Módulo de cronograma de pagos](#9-módulo-de-cronograma-de-pagos)
 - [10. Despliegue y operación](#10-despliegue-y-operación)
 - [11. Lecciones aprendidas](#11-lecciones-aprendidas)
+- [12. Glosario de conceptos clave](#12-glosario-de-conceptos-clave)
 
 ## 1. Problema y solución
 
@@ -757,7 +806,7 @@ Un pequeño negocio que vende a plazos necesita, en cada operación, llenar un f
 
 1. **Documento de identidad** del cliente: licencias de conducir de distintos estados de EE. UU. (con y sin código de barras PDF417), pasaportes de varios países (zona MRZ TD3), permisos de trabajo (MRZ TD1) y matrículas consulares.
 2. **Tarjeta de débito o crédito**: anverso y reverso, de cualquier banco o cooperativa de crédito, con números impresos, en relieve o grabados en tarjetas metálicas.
-3. **Ficha del cliente en el CRM del negocio**: capturas de pantalla (dos vistas distintas: tarjeta resumen y formulario de edición) con nombre, teléfonos, email, dirección y cuota mensual.
+3. **Ficha del cliente en el CRM del negocio**: capturas de pantalla (dos vistas distintas: tarjeta resumen y formulario de edición) con nombre, teléfonos, email, dirección y monto mensual.
 
 ### Cómo llegan los documentos (el problema real)
 
@@ -775,7 +824,7 @@ Un pequeño negocio que vende a plazos necesita, en cada operación, llenar un f
 | Nada debe quedar guardado | Prohibido `localStorage`, `sessionStorage`, `indexedDB`, cookies, `fetch`, `XMLHttpRequest`. Imágenes solo en RAM y destruidas al terminar. |
 | Usuario no técnico | Doble clic para arrancar; interfaz en 3 pasos; confirmación explícita antes de aplicar datos. |
 | Equipos modestos, a veces sin internet | Todo en el navegador (WebAssembly, 1 hilo), motores en una carpeta local. |
-| Impresión exacta | Salida en 2 hojas tamaño Carta, idéntica al formulario en papel. |
+| Impresión exacta | Salida exacta en 2 hojas tamaño Carta. |
 | Errores caros | Un dígito mal leído en una tarjeta es un cargo fallido: validación matemática + checklist humano. |
 
 ### Requisitos funcionales
@@ -843,7 +892,7 @@ flowchart LR
 
 ### Un solo archivo
 
-Toda la app es **`index.html`** (~390 KB): estilos, marcado, lógica pura, capa de UI y capa de idioma, con el mapa de caracteres latinos de PaddleOCR embebido para no necesitar `fetch`. No hace falta nada más para usarla: los motores de OCR se cargan bajo demanda, en versiones fijas, desde un CDN.
+Toda la app es **`index.html`** (~415 KB): estilos, marcado, lógica pura, capa de UI y capa de idioma, con el mapa de caracteres latinos de PaddleOCR embebido para no necesitar `fetch`. No hace falta nada más para usarla: los motores de OCR se cargan bajo demanda, en versiones fijas, desde un CDN.
 
 Todo lo demás está en `extras/` y es opcional: copias locales de los motores (`extras/motores/`, ~46 MB) para leer **sin internet**, un servidor local sin dependencias, las pruebas unitarias y el banco de pruebas OCR; ver la [sección 10](#10-despliegue-y-operación).
 
@@ -867,6 +916,22 @@ Un módulo autocontenido que no toca `document` ni `window`. Se carga en el nave
 #### 2. Capa de UI
 
 Objeto `els` con referencias a todos los elementos (una prueba de «integridad DOM» verifica que cada `els.x` existe en el HTML), estado de la app (`state`), estado del escáner (`scannerState`), visor de referencia, render del cronograma, modal de captura y eventos.
+
+#### 3. Capa de idioma (i18n)
+
+Un tercer `<script>`, al final, hace la interfaz bilingüe sin tocar la lógica: los textos están escritos en español y, en inglés, un diccionario de textos exactos más una lista de frases traduce los nodos de texto y los atributos `placeholder`, `title` y `aria-label`. Un `MutationObserver` traduce también los mensajes que la app genera mientras trabaja (progreso del OCR, avisos, resúmenes). El idioma sale de `?lang=en|es` o del navegador, y el botón EN / ES lo cambia en caliente. No se guarda la preferencia (regla de cero persistencia). Los datos del cliente nunca pasan por el traductor de frases sueltas que podría alterarlos (no hay reemplazos de palabras cortas como «de»).
+
+### Cómo recorrer el código
+
+Como toda la aplicación vive dentro de `index.html`, conviene leerla en este orden:
+
+1. `<style>` — diseño (panel lateral + dos hojas tamaño Carta), modal de captura y reglas `@media print`.
+2. Marcado (`<body>`) — panel de 3 pasos, `<form>` con las 2 hojas imprimibles, `#scannerModal` y canvas temporales.
+3. **Script 1 (lógica pura)** — módulo autocontenido sin acceso al DOM; cada función exportada se prueba directamente desde Node en `extras/qa-tests.js`.
+4. **Script 2 (capa de UI)** — mapa de elementos (`els`), estado, preprocesado de PDF/imagen, orquestación de ambos motores y eventos.
+5. **Script 3 (capa i18n)** — traducción ES/EN basada en diccionario.
+
+Tras cualquier cambio, ejecuta `node --test extras/qa-tests.js` para confirmar que pasan las 60 pruebas (incluidas las de privacidad estática e integridad del DOM).
 
 ### Flujo de una captura
 
@@ -893,10 +958,6 @@ sequenceDiagram
     U->>M: confirma
     M->>M: aplica al formulario y borra imágenes
 ```
-
-#### 3. Capa de idioma (i18n)
-
-Un tercer `<script>`, al final, hace la interfaz bilingüe sin tocar la lógica: los textos están escritos en español y, en inglés, un diccionario de textos exactos más una lista de frases traduce los nodos de texto y los atributos `placeholder`, `title` y `aria-label`. Un `MutationObserver` traduce también los mensajes que la app genera mientras trabaja (progreso del OCR, avisos, resúmenes). El idioma sale de `?lang=en|es` o del navegador, y el botón EN / ES lo cambia en caliente. No se guarda la preferencia (regla de cero persistencia). Los datos del cliente nunca pasan por el traductor de frases sueltas que podría alterarlos (no hay reemplazos de palabras cortas como «de»).
 
 ### Carga de motores
 
@@ -1069,7 +1130,15 @@ Total ≈ 46 MB, que se descargan al primer uso (o se sirven desde `extras/motor
 ### Carga con respaldo
 
 ```js
-const MOTORES = { tesseract: "7.0.0", ort: "1.31.1", ocrModels: "1.4.2", pdfjs: "6.5.438", zxing: "3.1.9" };
+const MOTORES = {
+  tesseract: "7.0.0",
+  tesseractCore: "7.0.0",
+  tesseractEng: "1.0.0",
+  onnxruntime: "1.31.1",
+  ocrModels: "1.4.2",
+  pdfjs: "6.5.438",
+  zxing: "3.1.9"
+};
 // MOTORES_SRC[nombre] = { local: "motores/…", cdn: "https://cdn.jsdelivr.net/npm/…@<versión exacta>/…" }
 async function conMotor(nombre, intento) {
   for (const origen of ordenDeOrigenes()) {          // local primero; en file:// solo CDN
@@ -1228,6 +1297,15 @@ Cada grupo de dígitos se relee aislado con 6 binarizaciones (Tesseract, PSM 7, 
 
 `auditClientWithPaddle`: PaddleOCR relee cada teléfono (par `(XXX)` + `XXX-XXXX`) y reemplaza si la lectura es segura (confianza media ≥ 0,9; dígitos ≥ 0,6) y mayoritaria. Corrigió confusiones reales como 1↔7 y 9↔3.
 
+### Ejemplo paso a paso: fusión multi-motor y recuperación con Luhn
+
+Con un número de prueba **sintético** Visa válido según Luhn (`4347 6900 0000 0002`):
+
+1. **Lecturas en conflicto:** Tesseract lee `4347 6900 0000 0008` (un dígito confundido; no pasa Luhn). PaddleOCR lee `4347 6900 0000 000?` con confianza baja (`0,42`) en el dígito #16.
+2. **Voto posicional:** los dígitos #1–#15 tienen 100 % de coincidencia entre pases y quedan **bloqueados**; la posición #16 se aísla como única posición dudosa.
+3. **Validación de dominio:** al haber **exactamente una** posición en disputa, se prueban `0`–`9` en el dígito #16 contra Luhn + prefijo Visa (`4`) + longitud válida (`16`). Solo el `2` cumple.
+4. **Salida honesta:** el modal rellena `4347 6900 0000 0002` **y** añade un aviso visible `⚠` (`luhnSolvedPos`) para que la persona lo confirme frente a la tarjeta física.
+
 ### Principio general
 
 > Un dato **deducido** nunca se presenta como **leído**. Toda deducción (Luhn, léxico, alineación) deja un aviso visible y el checklist humano tiene la última palabra.
@@ -1341,22 +1419,23 @@ La parte de negocio de la app: convertir un monto financiado en un plan de cuota
 
 | Función | Qué hace |
 |---|---|
-| `buildPaymentPlan(opts)` | Genera filas `{fecha, monto, isAdvance, holdSkip}` a partir de monto, frecuencia, número de pagos, adelanto y fecha a evitar. |
+| `buildPaymentPlan(opts)` | Genera filas `{ dateISO, amountCents, isAdvance, holdSkip, skippedPeriods }` a partir de monto, frecuencia, número de pagos, adelanto y fecha a evitar. |
 | `splitEvenInstallments` | Reparte en centavos enteros; la última cuota lleva el resto. |
 | `summarizePlanRows` | Total, fecha final, días por encima del límite de 2 meses. |
 | `suggestPlanCount` | 7 pagos, o los que quepan en 2 meses con cuota mínima. |
 | `generateSchedule` | Generador avanzado: semanal, quincenal 14 días, días 1/15 o 15/30, cuota inicial + resto. |
 | `addMonthsISO`, `daysBetweenISO`, `weekBoundsISO` | Fechas locales sin `new Date('YYYY-MM-DD')` (que se interpreta como UTC y desplaza un día). |
-| `buildExcelTsvRow` | Fila TSV para pegar en la hoja de control: fecha, cliente, banco, tarjeta, vencimiento, monto y «fecha monto» por cuota. |
+| `buildExcelTsvRow` | Fila TSV para pegar en la hoja de control: fecha, cliente, banco, tarjeta, vencimiento, CVV, monto y «fecha monto» por cuota. |
 
 ### Ejemplo (datos ficticios)
 
-```
-Monto 1,400.00 · cada 2 semanas · 7 pagos · desde 01/09/2027
-01/09  200.00
-01/23  200.00
-02/06  200.00   ← semana de otro compromiso: se salta y se corre
-02/20  200.00
+```text
+Monto $1,400.00 · cada 2 semanas · 7 pagos · inicio 01/09/2027 · otro compromiso el 02/05/2027 (semana lun 02/01–dom 02/07)
+#1  01/09/2027   $200.00
+#2  01/23/2027   $200.00
+    (02/06/2027 saltada — cae en la semana del compromiso 02/01–02/07)
+#3  02/20/2027   $200.00  ← desplazada +1 periodo (holdSkip: true)
+#4  03/06/2027   $200.00
 ...
 ```
 
@@ -1404,6 +1483,9 @@ En Apache, `motores/` necesita este `.htaccess` (ya incluido):
   # El idioma de Tesseract ya viene comprimido: entregarlo tal cual
   RemoveEncoding .gz
   AddType application/octet-stream .gz
+</IfModule>
+<IfModule mod_headers.c>
+  Header set Cache-Control "public, max-age=86400"
 </IfModule>
 ```
 
@@ -1456,3 +1538,17 @@ La interfaz muestra la versión de la app. Si algo falla justo después de actua
 - Separar desde el inicio la lógica pura en un módulo propio (en este proyecto lo está, pero dentro del mismo HTML).
 - Explorar un modelo de reconocimiento afinado para dígitos de tarjetas (PaddleOCR permite *fine-tuning*) en lugar de solo heurísticas.
 - Evaluar WebGPU cuando su soporte sea universal, para bajar el tiempo de la tarjeta por ambas caras (~18 s).
+
+## 12. Glosario de conceptos clave
+
+| Término | Qué significa en este proyecto |
+|---|---|
+| **AAMVA / PDF417** | Estándar norteamericano de licencias de conducir codificado en el código de barras 2D del reverso (campos `DCS`, `DAC`, `DAK`). |
+| **MRZ e ICAO 9303** | Zona legible por máquina en pasaportes (TD3) y permisos/IDs (TD1), validada con dígitos de control módulo 10 (pesos `7-3-1`). |
+| **Luhn (módulo 10)** | Fórmula de verificación de números de tarjeta. Aquí se usa como **filtro** (no como prueba), pues dos errores de OCR pueden compensarse. |
+| **DBNet (Differentiable Binarization)** | Red detectora de PaddleOCR que localiza cajas de texto sobre fondos complejos o de color. |
+| **Decodificación CTC** | *Connectionist Temporal Classification*, usada por el reconocedor de PaddleOCR; entrega una probabilidad por carácter. |
+| **PSM (Page Segmentation Mode)** | Parámetro de Tesseract que describe la disposición de la página (p. ej. `6` = bloque, `7` = una línea, `11` = texto disperso). |
+| **Umbrales de Otsu y Bradley** | Algoritmos de binarización: Otsu elige un umbral global óptimo (útil en recortes limpios); Bradley se adapta localmente por ventana (útil con reflejos y sombras). |
+| **Medoide de Levenshtein** | Cuando las lecturas candidatas tienen distinta longitud, la cadena cuya distancia de edición ponderada al resto es mínima. |
+| **`/DCTDecode` y `/Rotate`** | Marcadores del diccionario PDF que indican un flujo JPEG embebido y el ángulo de rotación de la página (`0`/`90`/`180`/`270`). |
