@@ -25,6 +25,11 @@ Toda la app es un solo archivo, `index.html`. Este documento explica cómo funci
 - [11. Lessons learned](#11-lessons-learned)
 - [12. Glossary of key terms](#12-glossary-of-key-terms)
 
+> **Suggested reading paths:**
+> - **Just want to run or deploy it?** Read [§1](#1-problem-and-solution) and [§10](#10-deployment-and-operations).
+> - **Studying the local OCR & fusion pipeline?** Read [§2](#2-architecture)–[§6](#6-fusion-validation-and-arbiters) with [§12 (Glossary)](#12-glossary-of-key-terms).
+> - **Auditing privacy, tests & benchmarks?** Read [§7](#7-ocr-benchmark) and [§8](#8-privacy-and-security).
+
 ## 1. Problem and solution
 
 
@@ -126,6 +131,8 @@ Everything else lives in `extras/` and is optional: local copies of the engines 
 
 ### Three scripts, three layers
 
+Inside `index.html`, code follows a linear order: `<style>` (layout, modal and `@media print`) → `<body>` (3-step sidebar, 2-page form, `#scannerModal`) → the three `<script>` layers below. After any edit, run `node --test extras/qa-tests.js` to verify all 60 checks.
+
 #### 1. Pure logic core (no DOM)
 
 A self-contained module that never touches `document` or `window`. It is loaded in the browser **and** in Node (via `new Function`) for unit tests. It exports, among others:
@@ -146,18 +153,6 @@ An `els` object with references to every element (a "DOM integrity" test checks 
 #### 3. Language layer (i18n)
 
 A third `<script>` at the end makes the UI bilingual without touching the logic: strings are written in Spanish and, in English mode, a dictionary of exact strings plus a phrase list translates text nodes and the `placeholder`, `title` and `aria-label` attributes. A `MutationObserver` also translates messages the app produces while working (OCR progress, warnings, summaries). The language comes from `?lang=en|es` or the browser, and the EN / ES button switches it live. The preference is not saved (zero-persistence rule). Customer data is never run through risky short-word replacements.
-
-### How to navigate the code
-
-Because the entire application lives inside `index.html`, read it in this order:
-
-1. `<style>` — layout (sidebar + two US Letter sheets), scanner modal and `@media print` rules.
-2. Markup (`<body>`) — 3-step sidebar, `<form>` with the 2 printable sheets, `#scannerModal` and scratch canvases.
-3. **Script 1 (pure logic)** — self-contained module with no DOM access; every exported function can be exercised directly from Node via `extras/qa-tests.js`.
-4. **Script 2 (UI layer)** — DOM element map (`els`), app state, PDF/image preprocessing, dual-engine orchestration and event wiring.
-5. **Script 3 (i18n layer)** — dictionary-based EN/ES translation layer.
-
-After any change, run `node --test extras/qa-tests.js` to confirm all 60 tests pass (including static privacy and DOM-integrity checks).
 
 ### Capture flow
 
@@ -187,9 +182,7 @@ sequenceDiagram
 
 ### Engine loading
 
-A `MOTORES` table in the code pins the exact version of each engine and `MOTORES_SRC` defines two origins per engine: `local` (`motores/` folder) and `cdn` (same version on jsDelivr). `conMotor(name, attempt)` tries local first, then the CDN, and remembers which origin worked. From `file://` it goes straight to the CDN because browsers do not allow workers or WebAssembly from disk; with no internet the error message explains that offline reading needs the `motores/` folder served over HTTP. Details in [section 4](#4-reading-engines).
-
-Heavy engines (PaddleOCR) are loaded **on demand** and warmed up when the capture modal opens. If an engine fails to load, the pipeline continues with the ones that did: PaddleOCR down → Tesseract only; no engines → manual entry, native JPEG extractor and USB reader still work.
+Engine versions are pinned in `MOTORES`, trying local `motores/` first and falling back to the same version on jsDelivr CDN (except on `file://`, which goes straight to CDN). Heavy models load **on demand** when the capture modal opens and degrade gracefully: PaddleOCR down → Tesseract only; no engines → manual entry, native JPEG extraction and USB reader still work. See [§4](#4-reading-engines) for the exact loading code and fallback rules.
 
 ### Interface
 
@@ -263,19 +256,15 @@ If the PDF is vector-based or the extractor fails, **PDF.js** (`getDocument({ da
 
 ### 2 · Orientation and geometry
 
-- **Orientation score**: a quick pass is scored (`cardScore` for cards: is there a plausible 13–19 digit number? an expiry? network/bank words?). If the score is low, 180° is tried; if still weak or the image is portrait, 90° and 270°.
-- **Deskew** (`estimateSkewDeg`): horizontal projection profile of the binarized image at angles from −12° to +12°; the angle with the highest profile variance (sharpest text lines) wins.
+A quick first pass scores orientation (`0°` / `180°` / `90°` / `270°`) and retries rotated copies if the score is weak or the image is portrait; then `estimateSkewDeg` deskews tilted photos within ±12° via a horizontal projection profile. Scoring and filter details are in [§5](#5-image-preprocessing).
 
 ### 3 · Multi-engine reading
 
-#### ZXing (barcodes)
-For IDs the back PDF417 is tried first. If present, `parseAAMVA` gives name, address, date of birth and ZIP with near-total certainty. Many documents have none, so OCR is the main path.
+- **ZXing (PDF417):** tried first on IDs; if a barcode is present, `parseAAMVA` returns structured data with near-total certainty.
+- **PaddleOCR (full page):** DB detector + SVTR/CTC recognizer returning text, bounding boxes and **per-character confidence** (first pass on CRM/IDs, contrasting pass on cards).
+- **Tesseract.js (multi-pass):** runs targeted image filters and PSMs, supplying per-word boxes to locate regions for re-reading.
 
-#### PaddleOCR full page
-DB detector (PP-OCRv4 det) + recognizer (PP-OCRv4 rec) on ONNX Runtime Web. It returns text, boxes and **per-character confidence**, which tells us *where* it is unsure. It is the first pass on CRM profiles and IDs, and a contrasting pass on cards.
-
-#### Tesseract.js in several passes
-Each pass combines an **image filter**, a **scale** and a **page segmentation mode (PSM)**. Passes depend on the document type (see below). Tesseract provides per-word boxes used to locate areas to re-read.
+Model specs, version pinning and runtime flags are detailed in [§4](#4-reading-engines).
 
 ### 4 · Pipelines per document type
 
@@ -324,13 +313,11 @@ The challenge here is **size**: the same profile arrives at 67% zoom (~7 px text
 | Several screenshots | `mergeClientResults` merges summary + edit form; `pickFullerName` keeps the fuller name only if it contains all words of the other. If the new name shares no word, it is **another customer** and starts from scratch. |
 | Address | `tidyAddressPunct`: OCR reads commas as periods ("Drive. Springfield"); fixed after full street-type words, respecting abbreviations (St., Ave., Apt.). |
 
-### 5 · Human review
+### 5 · Human review and memory wipe
 
-The result is shown in a modal with a multi-page preview (rotate 90°, "re-scan page") and a **mandatory checklist**: ID → name + ZIP; card → number, expiry, CVV, bank/cardholder; CRM → name, phone, ZIP. The "Apply" button stays disabled until everything is ticked (or "Confirm all"). Inferred (not read) values show ⚠.
+The result appears in a modal with a multi-page preview (rotate 90°, "re-scan page") and a **mandatory checklist**: ID → name + ZIP; card → number, expiry, CVV, bank/cardholder; CRM → name, phone, ZIP. "Apply" stays disabled until every item is ticked (or "Confirm all"), and inferred values show ⚠.
 
-### 6 · Wipe
-
-On apply or close: canvases set to 0×0, `URL.revokeObjectURL` on every Blob, file inputs emptied, the Tesseract worker terminated (`wipeScannerMemory`). See [section 8](#8-privacy-and-security).
+On apply or close, `wipeScannerMemory` sets canvases to `0×0`, calls `URL.revokeObjectURL` on every Blob, empties file inputs and terminates the Tesseract worker (see [§8](#8-privacy-and-security)).
 
 ### Known limits
 
@@ -620,15 +607,11 @@ Working copies with real data were only used in an isolated environment and dele
 | Stale cached version | Version visible in the UI; reload with Ctrl+F5 after an update. |
 | Language layer | Translates only interface text; it stores nothing and does not use phrase rules that could alter customer data. |
 
-### PII during development
+### Scope and development privacy
 
-- Tests use **only synthetic data** (Luhn-valid test PANs, invented names).
-- Real documents were only processed in ephemeral environments for measurement and then deleted.
-- The repository contains no screenshots, PDFs or customer texts.
+Tests and the repository contain **only synthetic data** (Luhn-valid test PANs, invented names — no screenshots, PDFs or customer texts). Real documents used for benchmarking were processed solely in ephemeral environments and deleted immediately afterward.
 
-### What this app is NOT
-
-It is not a PCI-DSS certified system or a card data store. It is an assisted-transcription tool that stores nothing; the printed form is the record.
+This app is **not** a PCI-DSS certified system or a card data store; it is a zero-storage assisted-transcription tool where the printed form is the record.
 
 ## 9. Payment schedule module
 
@@ -724,17 +707,11 @@ On Apache, `motores/` needs this `.htaccess` (already included):
 | `extras/server.js` or `motores/` served over HTTP | Everything, offline. |
 | No internet, no `motores/` | Form, schedule, printing, native PDF image extraction, manual entry and USB PDF417 reader. |
 
-### Updating engines
+### Operations notes
 
-Pinned versions only. A new version is adopted only if the benchmark gives an equal or better result; then the `MOTORES` table is updated (and `motores/`, if used).
-
-### Language
-
-The UI opens in the browser's language. To force it: `index.html?lang=en` or `?lang=es`, or the EN / ES button in the sidebar. The printed sheet uses the active language.
-
-### Visible version
-
-The UI shows the app version. If something breaks right after an update, compare the version and reload with Ctrl+F5: a tab opened before the file was replaced keeps the old code.
+- **Engine updates:** pinned versions only; adopt a new version only after the benchmark matches or improves results (see [§4](#4-reading-engines)).
+- **Language:** auto-detects the browser's language; override with `index.html?lang=en` / `?lang=es` or the sidebar `EN / ES` button (printed pages use the active language).
+- **Visible version:** shown in the sidebar; after replacing `index.html`, reload with `Ctrl+F5` so open tabs do not keep stale code.
 
 ## 11. Lessons learned
 
@@ -796,6 +773,11 @@ The UI shows the app version. If something breaks right after an update, compare
 - [10. Despliegue y operación](#10-despliegue-y-operación)
 - [11. Lecciones aprendidas](#11-lecciones-aprendidas)
 - [12. Glosario de conceptos clave](#12-glosario-de-conceptos-clave)
+
+> **Rutas de lectura sugeridas:**
+> - **¿Solo quieres usarla o desplegarla?** Lee [§1](#1-problema-y-solución) y [§10](#10-despliegue-y-operación).
+> - **¿Quieres estudiar el pipeline de OCR y fusión?** Lee [§2](#2-arquitectura)–[§6](#6-fusión-validación-y-árbitros) junto con el [§12 (Glosario)](#12-glosario-de-conceptos-clave).
+> - **¿Vas a auditar privacidad, pruebas y métricas?** Lee [§7](#7-banco-de-pruebas-ocr) y [§8](#8-privacidad-y-seguridad).
 
 ## 1. Problema y solución
 
@@ -898,7 +880,7 @@ Todo lo demás está en `extras/` y es opcional: copias locales de los motores (
 
 ### Tres scripts, tres capas
 
-`index.html` contiene tres bloques `<script>` con responsabilidades separadas:
+Dentro de `index.html` el código sigue un orden lineal: `<style>` (diseño, modal y `@media print`) → `<body>` (panel de 3 pasos, formulario de 2 hojas, `#scannerModal`) → los tres bloques `<script>` siguientes. Tras cualquier cambio, ejecuta `node --test extras/qa-tests.js` para validar las 60 pruebas.
 
 #### 1. Núcleo de lógica pura (sin DOM)
 
@@ -920,18 +902,6 @@ Objeto `els` con referencias a todos los elementos (una prueba de «integridad D
 #### 3. Capa de idioma (i18n)
 
 Un tercer `<script>`, al final, hace la interfaz bilingüe sin tocar la lógica: los textos están escritos en español y, en inglés, un diccionario de textos exactos más una lista de frases traduce los nodos de texto y los atributos `placeholder`, `title` y `aria-label`. Un `MutationObserver` traduce también los mensajes que la app genera mientras trabaja (progreso del OCR, avisos, resúmenes). El idioma sale de `?lang=en|es` o del navegador, y el botón EN / ES lo cambia en caliente. No se guarda la preferencia (regla de cero persistencia). Los datos del cliente nunca pasan por el traductor de frases sueltas que podría alterarlos (no hay reemplazos de palabras cortas como «de»).
-
-### Cómo recorrer el código
-
-Como toda la aplicación vive dentro de `index.html`, conviene leerla en este orden:
-
-1. `<style>` — diseño (panel lateral + dos hojas tamaño Carta), modal de captura y reglas `@media print`.
-2. Marcado (`<body>`) — panel de 3 pasos, `<form>` con las 2 hojas imprimibles, `#scannerModal` y canvas temporales.
-3. **Script 1 (lógica pura)** — módulo autocontenido sin acceso al DOM; cada función exportada se prueba directamente desde Node en `extras/qa-tests.js`.
-4. **Script 2 (capa de UI)** — mapa de elementos (`els`), estado, preprocesado de PDF/imagen, orquestación de ambos motores y eventos.
-5. **Script 3 (capa i18n)** — traducción ES/EN basada en diccionario.
-
-Tras cualquier cambio, ejecuta `node --test extras/qa-tests.js` para confirmar que pasan las 60 pruebas (incluidas las de privacidad estática e integridad del DOM).
 
 ### Flujo de una captura
 
@@ -961,9 +931,7 @@ sequenceDiagram
 
 ### Carga de motores
 
-Una tabla `MOTORES` en el código fija la versión exacta de cada motor y `MOTORES_SRC` define dos orígenes por motor: `local` (carpeta `motores/`) y `cdn` (misma versión en jsDelivr). La función `conMotor(nombre, intento)` prueba el local, luego el CDN, y recuerda qué origen funcionó. Desde `file://` va directo al CDN porque los navegadores no permiten workers ni WebAssembly desde disco; sin internet, el mensaje de error explica que leer sin conexión requiere la carpeta `motores/` servida por HTTP. Detalles en la [sección 4](#4-motores-de-lectura).
-
-Los motores pesados (PaddleOCR) se cargan **bajo demanda** y se precalientan al abrir el modal de captura. Si un motor no carga, el pipeline sigue con los que sí cargaron: PaddleOCR caído → solo Tesseract; sin motores → entrada manual, extractor JPEG nativo y lector USB siguen funcionando.
+Las versiones se fijan en `MOTORES`, probando primero `motores/` local y luego la misma versión en jsDelivr CDN (salvo en `file://`, que va directo a CDN). Los modelos pesados se cargan **bajo demanda** al abrir el modal de captura y degradan con seguridad: PaddleOCR caído → solo Tesseract; sin motores → entrada manual, extractor JPEG nativo y lector USB siguen funcionando. Ver [§4](#4-motores-de-lectura) para el código exacto de carga y respaldo.
 
 ### Interfaz
 
@@ -1037,19 +1005,15 @@ Si el PDF es vectorial o el extractor falla, se usa **PDF.js** (`getDocument({ d
 
 ### 2 · Orientación y geometría
 
-- **Puntuación de orientación**: se hace un pase rápido y se puntúa el resultado (`cardScore` para tarjetas: ¿hay un número de 13–19 dígitos plausible?, ¿vencimiento?, ¿palabras de red/banco?). Si la puntuación es baja, se prueba 180°; si sigue débil o la imagen es vertical, 90° y 270°.
-- **Enderezado** (`estimateSkewDeg`): perfil de proyección horizontal de la imagen binarizada a ángulos de −12° a +12°; el ángulo con la varianza de perfil más alta (líneas de texto más «nítidas») gana.
+Un pase rápido puntúa la orientación (`0°` / `180°` / `90°` / `270°`) y prueba copias giradas si la puntuación es débil o la imagen es vertical; después, `estimateSkewDeg` endereza fotos inclinadas (±12°) mediante un perfil de proyección horizontal. Los detalles de puntuación y filtros están en [§5](#5-preprocesado-de-imagen).
 
 ### 3 · Lectura multi-motor
 
-#### ZXing (códigos de barras)
-Para IDs se intenta primero el PDF417 trasero. Si existe, `parseAAMVA` da nombre, dirección, fecha de nacimiento y código postal con certeza casi total. Muchos documentos no lo tienen, por eso el OCR es el camino principal.
+- **ZXing (PDF417):** se intenta primero en IDs; si hay código de barras, `parseAAMVA` devuelve datos estructurados con certeza casi total.
+- **PaddleOCR (página completa):** detector DB + reconocedor SVTR/CTC con texto, cajas y **confianza por carácter** (primer pase en CRM/IDs, pase de contraste en tarjetas).
+- **Tesseract.js (multi-pase):** combina filtros de imagen y PSMs dirigidos, aportando cajas por palabra para localizar zonas a releer.
 
-#### PaddleOCR de página completa
-Detector DB (PP-OCRv4 det) + reconocedor (PP-OCRv4 rec) sobre ONNX Runtime Web. Devuelve texto, cajas y **confianza por carácter**, lo que permite saber *dónde* duda. Es el primer pase en fichas CRM e IDs, y un pase de contraste en tarjetas.
-
-#### Tesseract.js en varios pases
-Cada pase combina un **filtro de imagen**, una **escala** y un **modo de segmentación (PSM)**. Los pases dependen del tipo de documento (ver abajo). Tesseract aporta cajas por palabra que se usan para localizar zonas a releer.
+Los modelos, versiones fijas y parámetros están detallados en [§4](#4-motores-de-lectura).
 
 ### 4 · Pipelines por tipo de documento
 
@@ -1098,13 +1062,11 @@ El reto aquí es el **tamaño**: la misma ficha llega a zoom 67 % (letra ~7 px) 
 | Varias capturas | `mergeClientResults` combina resumen + edición; `pickFullerName` se queda con el nombre más completo solo si contiene todas las palabras del otro. Si el nombre nuevo no comparte ninguna palabra, es **otro cliente** y se empieza de cero. |
 | Dirección | `tidyAddressPunct`: el OCR lee comas como puntos («Drive. Springfield»); se corrige tras tipos de vía completos, respetando abreviaturas (St., Ave., Apt.). |
 
-### 5 · Revisión humana
+### 5 · Revisión humana y borrado
 
-El resultado se muestra en un modal con vista previa multipágina (rotar 90°, «re-escanear página») y un **checklist obligatorio**: ID → nombre + ZIP; tarjeta → número, vencimiento, CVV, banco/titular; CRM → nombre, teléfono, ZIP. El botón «Aplicar» queda deshabilitado hasta marcar todo (o «Confirmar todo»). Los datos deducidos (no leídos) aparecen con ⚠.
+El resultado se muestra en un modal con vista previa multipágina (rotar 90°, «re-escanear página») y un **checklist obligatorio**: ID → nombre + ZIP; tarjeta → número, vencimiento, CVV, banco/titular; CRM → nombre, teléfono, ZIP. «Aplicar» queda deshabilitado hasta marcar todo (o «Confirmar todo») y los datos deducidos muestran ⚠.
 
-### 6 · Borrado
-
-Al aplicar o cerrar: canvas a 0×0, `URL.revokeObjectURL` de cada Blob, inputs de archivo vaciados, worker de Tesseract terminado (`wipeScannerMemory`). Ver [sección 8](#8-privacidad-y-seguridad).
+Al aplicar o cerrar, `wipeScannerMemory` pone los canvas a `0×0`, ejecuta `URL.revokeObjectURL` en cada Blob, vacía los inputs de archivo y termina el worker de Tesseract (ver [§8](#8-privacidad-y-seguridad)).
 
 ### Límites conocidos
 
@@ -1393,15 +1355,11 @@ Las copias de trabajo con datos reales se usaron solo en un entorno aislado y se
 | Caché de versión vieja | Versión visible en la interfaz; recargar con Ctrl+F5 tras actualizar. |
 | Capa de idioma | Solo traduce textos de la interfaz; no guarda nada y no usa reglas de frases que puedan alterar datos del cliente. |
 
-### PII en desarrollo
+### Alcance y privacidad en desarrollo
 
-- Las pruebas usan **solo datos sintéticos** (PAN de prueba Luhn-válidos, nombres inventados).
-- Los documentos reales se procesaron solo en entornos efímeros para medir y se borraron.
-- El repositorio no contiene capturas, PDFs ni textos de clientes.
+Las pruebas y el repositorio contienen **solo datos sintéticos** (PAN de prueba Luhn-válidos, nombres inventados; sin capturas, PDFs ni textos de clientes). Los documentos reales usados para medir se procesaron únicamente en entornos efímeros y se borraron al terminar.
 
-### Lo que esta app NO es
-
-No es un sistema certificado PCI-DSS ni un almacén de datos de tarjetas. Es una herramienta de transcripción asistida que no guarda nada; el formulario impreso es el registro.
+Esta app **no** es un sistema certificado PCI-DSS ni un almacén de datos de tarjetas; es una herramienta de transcripción asistida sin almacenamiento donde el formulario impreso es el registro.
 
 ## 9. Módulo de cronograma de pagos
 
@@ -1497,17 +1455,11 @@ En Apache, `motores/` necesita este `.htaccess` (ya incluido):
 | `extras/server.js` o `motores/` servida por HTTP | Todo, sin internet. |
 | Sin internet ni `motores/` | Formulario, cronograma, impresión, extracción nativa de imágenes de PDF, entrada manual y lector USB PDF417. |
 
-### Actualizar motores
+### Notas de operación
 
-Solo versiones fijas. Una versión nueva se adopta solo si el banco de pruebas da un resultado igual o mejor; entonces se actualiza la tabla `MOTORES` (y `motores/`, si se usa).
-
-### Idioma
-
-La interfaz se abre en el idioma del navegador. Para forzarlo: `index.html?lang=es` o `?lang=en`, o el botón EN / ES de la barra lateral. La hoja impresa sale en el idioma activo.
-
-### Versión visible
-
-La interfaz muestra la versión de la app. Si algo falla justo después de actualizar, compara la versión y recarga con Ctrl+F5: una pestaña abierta antes de reemplazar el archivo sigue con el código viejo.
+- **Actualización de motores:** solo versiones fijas; una versión nueva se adopta únicamente si el banco de pruebas iguala o mejora el resultado (ver [§4](#4-motores-de-lectura)).
+- **Idioma:** detecta el idioma del navegador; se puede forzar con `index.html?lang=es` / `?lang=en` o el botón `EN / ES` de la barra lateral (las hojas impresas usan el idioma activo).
+- **Versión visible:** se muestra en la barra lateral; tras reemplazar `index.html`, recarga con `Ctrl+F5` para evitar pestañas con código antiguo.
 
 ## 11. Lecciones aprendidas
 
