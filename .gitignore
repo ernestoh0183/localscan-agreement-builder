@@ -1,0 +1,12 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local / scratch / benchmark outputs
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*

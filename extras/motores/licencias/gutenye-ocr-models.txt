@@ -1,0 +1,1 @@
+MIT License (@gutenye/ocr-models; modelos PaddleOCR bajo Apache-2.0). https://github.com/gutenye/ocr

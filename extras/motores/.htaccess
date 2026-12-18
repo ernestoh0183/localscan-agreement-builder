@@ -1,0 +1,12 @@
+# Tipos correctos para los motores de lectura (Apache).
+<IfModule mod_mime.c>
+  AddType application/wasm .wasm
+  AddType text/javascript .mjs
+  AddType application/octet-stream .onnx
+  # El idioma de Tesseract ya viene comprimido: entregarlo tal cual
+  RemoveEncoding .gz
+  AddType application/octet-stream .gz
+</IfModule>
+<IfModule mod_headers.c>
+  Header set Cache-Control "public, max-age=86400"
+</IfModule>

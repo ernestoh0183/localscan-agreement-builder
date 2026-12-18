@@ -1,0 +1,12 @@
+Motores de lectura de la app (copias locales, versiones fijas)
+Versiones usadas por la app publicada.
+
+tesseract/   tesseract.js 7.0.0 + tesseract.js-core 7.0.0 + idioma ingles (@tesseract.js-data/eng 1.0.0, 4.0.0_best_int)
+paddle/      onnxruntime-web 1.31.1 (solo CPU/WebAssembly) + modelos PaddleOCR PP-OCRv4 det y rec (@gutenye/ocr-models 1.4.2)
+pdfjs/       pdfjs-dist 6.5.438 (build legacy)
+zxing/       zxing-wasm 3.1.9 (lector)
+
+Licencias: carpeta licencias/ (Apache-2.0 y MIT; onnxruntime-web y @gutenye/ocr-models son MIT).
+Las mismas versiones estan escritas en index.html (const MOTORES). Si se cambia una, cambiar las dos y
+pasar antes la auditoria OCR (ver DOCUMENTATION.md, secciones 7 y 10).
+.htaccess: tipos correctos para Apache (wasm, mjs, onnx, gz). No hace falta en la computadora local.

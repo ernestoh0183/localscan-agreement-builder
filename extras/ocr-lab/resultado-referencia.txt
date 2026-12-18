@@ -1,0 +1,61 @@
+TOTAL 275/285 = 96.5%
+  card.bank    34/36
+  card.cvv     21/21
+  card.exp     48/48
+  card.holder  36/36
+  card.num     48/48
+  crm.email    4/6
+  crm.name     4/6
+  crm.phone    5/6
+  crm.zip      4/6
+  id.name      47/48
+  id.zip       24/24
+By doc/variant:
+  card   blur    24/24
+  card   clean   36/36
+  card   lowres  33/33
+  card   photo   34/36
+  card   rot180  36/36
+  card   rot90   24/24
+  consu  blur    2/2
+  consu  clean   2/2
+  consu  lowres  2/2
+  consu  photo   2/2
+  consu  rot180  2/2
+  consu  rot90   2/2
+  crm0   clean   4/4
+  crm1   clean   4/4
+  crm2   clean   4/4
+  crm3   clean   4/4
+  crm3   lowres  1/4
+  crm3   photo   0/4
+  ead0   blur    1/1
+  ead0   clean   1/1
+  ead0   lowres  1/1
+  ead0   photo   1/1
+  ead0   rot180  1/1
+  ead0   rot90   1/1
+  idus0  blur    2/2
+  idus0  clean   2/2
+  idus0  lowres  1/2
+  idus0  photo   2/2
+  idus0  rot180  2/2
+  idus0  rot90   2/2
+  idus1  blur    2/2
+  idus1  clean   2/2
+  idus1  lowres  2/2
+  idus1  photo   2/2
+  idus1  rot180  2/2
+  idus1  rot90   2/2
+  idus2  blur    2/2
+  idus2  clean   2/2
+  idus2  lowres  2/2
+  idus2  photo   2/2
+  idus2  rot180  2/2
+  idus2  rot90   2/2
+  passp  blur    3/3
+  passp  clean   3/3
+  passp  lowres  3/3
+  passp  photo   3/3
+  passp  rot180  3/3
+  passp  rot90   3/3
